@@ -15,9 +15,8 @@ enum Passes23Error: LocalizedError {
     }
 }
 
-/// Thin wrapper over passes23.sqlite. The `pass` table holds one row per
-/// enrolled pass keyed by `serial_number`. Visible last-4 digits live in
-/// `primary_account_suffix`.
+/// Thin wrapper over passes23.sqlite. `pass` table holds one row per enrolled
+/// pass keyed by `serial_number`. Visible suffix lives in `primary_account_suffix`.
 struct Passes23Store {
     let dbPath: String
 
@@ -28,9 +27,9 @@ struct Passes23Store {
         let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
         let rc = sqlite3_open_v2(dbPath, &db, flags, nil)
         guard rc == SQLITE_OK, let opened = db else {
-            let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "?"
+            let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "rc=\(rc)"
             if let db { sqlite3_close(db) }
-            throw Passes23Error.open(msg)
+            throw Passes23Error.open("\(msg) [\(dbPath)]")
         }
         sqlite3_busy_timeout(opened, 3000)
         return opened
@@ -57,7 +56,8 @@ struct Passes23Store {
         return String(cString: sqlite3_column_text(stmt, 0))
     }
 
-    func writeSuffix(serialNumber: String, newSuffix: String) throws {
+    /// nil → ghi NULL; string (kể cả rỗng) → ghi text.
+    func writeSuffix(serialNumber: String, newSuffix: String?) throws {
         let db = try open(readOnly: false)
         defer { sqlite3_close(db) }
 
@@ -67,12 +67,19 @@ struct Passes23Store {
             throw Passes23Error.prepare(String(cString: sqlite3_errmsg(db)))
         }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, newSuffix, -1, Self.transient)
+        if let s = newSuffix {
+            sqlite3_bind_text(stmt, 1, s, -1, Self.transient)
+        } else {
+            sqlite3_bind_null(stmt, 1)
+        }
         sqlite3_bind_text(stmt, 2, serialNumber, -1, Self.transient)
 
         let rc = sqlite3_step(stmt)
         guard rc == SQLITE_DONE else {
             throw Passes23Error.step(String(cString: sqlite3_errmsg(db)))
+        }
+        if sqlite3_changes(db) == 0 {
+            throw Passes23Error.step("Không có row nào khớp serial_number='\(serialNumber)' — serial sai hoặc schema khác")
         }
     }
 }
