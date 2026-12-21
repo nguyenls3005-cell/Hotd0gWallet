@@ -1,15 +1,15 @@
 name: Hotd0gWallet
 
 options:
-  bundleIdPrefix: com.lsnguyen.hotd0gwallet
+  bundleIdPrefix: com.simon.hotd0gwallet
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "16.0"
   createIntermediateGroups: true
 
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1"
 
 targets:

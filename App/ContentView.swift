@@ -226,7 +226,7 @@ struct CardDetailView: View {
                     Text("••••").foregroundColor(.secondary)
                     TextField("1234", text: $suffix)
                         .keyboardType(.numberPad)
-                        .onChange(of: suffix) { _, new in
+                        .onChange(of: suffix) { new in
                             let filtered = String(new.filter { $0.isNumber }.prefix(4))
                             if filtered != new { suffix = filtered }
                         }

@@ -3,7 +3,7 @@ import Foundation
 enum Hotd0g {
 
     static func connect() -> Bool {
-        let r = hd_connect()
+        guard let r = hd_connect() as? [AnyHashable: Any] else { return false }
         return (r["ok"] as? Bool) ?? false
     }
 
