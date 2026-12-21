@@ -44,8 +44,6 @@ final class CardStore {
         baseDirectory.appendingPathComponent("applied.json")
     }
 
-    // MARK: - lease
-
     @discardableResult
     func acquire() throws -> String {
         if let root = cardsRoot, fm.fileExists(atPath: root) {
@@ -78,8 +76,6 @@ final class CardStore {
         SamaeLog.shared.append("[wallet] lease failed: " + failures.joined(separator: " | "))
         throw CardStoreError.lease(failures.joined(separator: " | "))
     }
-
-    // MARK: - scan
 
     func scan() throws -> [WalletCard] {
         let root = try acquire()
@@ -123,9 +119,15 @@ final class CardStore {
         let artworkHash: String
         let backupID: String?
         let suffixChanged: Bool
+        let artworkChanged: Bool
+        let suffixBefore: String?
+        let suffixAfter: String?
     }
 
-    func apply(pngData: Data,
+    /// Apply an optional new artwork + optional new suffix.
+    /// - `pngData == nil` → chỉ đổi số, không đụng ảnh
+    /// - `newSuffix == nil` → chỉ đổi ảnh, không đụng số
+    func apply(pngData: Data?,
                to card: WalletCard,
                newSuffix: String?,
                log: @escaping (String) -> Void) throws -> ApplyResult {
@@ -135,19 +137,31 @@ final class CardStore {
         guard fm.fileExists(atPath: passDir) else {
             throw CardStoreError.io("\(passDir) không tồn tại")
         }
-        guard let image = UIImage(data: pngData) else {
-            throw CardStoreError.io("Ảnh không đọc được")
-        }
 
-        let plan = Self.artPlan(in: passDir, image: image, fileManager: fm)
-        guard !plan.isEmpty else {
-            throw CardStoreError.io("Thẻ chỉ có icon/logo — không có file nền để thay")
-        }
+        // --- 1. Prepare skin files if image provided ---
         var skins: [String: Data] = [:]
-        for item in plan { skins[item.name] = item.data }
-        log("Sinh \(skins.count) file nền: \(skins.keys.sorted().joined(separator: ", "))")
+        if let pngData = pngData {
+            guard let image = UIImage(data: pngData) else {
+                throw CardStoreError.io("Ảnh không đọc được (\(pngData.count) B)")
+            }
+            let pxW = Int(image.size.width * image.scale)
+            let pxH = Int(image.size.height * image.scale)
+            log("Ảnh nguồn: \(pxW)×\(pxH) px (\(pngData.count) B)")
+            let plan = Self.artPlan(in: passDir, image: image, fileManager: fm)
+            guard !plan.isEmpty else {
+                throw CardStoreError.io("Thẻ chỉ có icon/logo — không có file nền để thay")
+            }
+            for item in plan { skins[item.name] = item.data }
+            log("Sinh \(skins.count) file nền:")
+            for (name, data) in skins.sorted(by: { $0.key < $1.key }) {
+                let sha = Self.digest(data).prefix(12)
+                log("  → \(name): \(data.count) B, sha256=\(sha)")
+            }
+        } else {
+            log("Không đổi ảnh")
+        }
 
-        // Validate suffix path before we touch anything
+        // --- 2. Prepare suffix change ---
         var sqlitePath: String? = nil
         var suffixWillChange = false
         var originalSuffix: String? = nil
@@ -160,17 +174,28 @@ final class CardStore {
             }
             let dbPath = passesRoot + "/passes23.sqlite"
             guard fm.fileExists(atPath: dbPath) else {
-                throw CardStoreError.io("Không tìm thấy passes23.sqlite — không đổi được số")
+                throw CardStoreError.io("Không tìm thấy \(dbPath)")
             }
             sqlitePath = dbPath
             let sqlite = Passes23Store(dbPath: dbPath)
             originalSuffix = try sqlite.readSuffix(serialNumber: card.serialNumber)
+            log("SQLite đọc: serial='\(card.serialNumber)' → hiện tại='\(originalSuffix ?? "NULL")'")
             suffixWillChange = (originalSuffix ?? "") != newSuffix
-            if !suffixWillChange {
-                log("Số cuối không đổi (\(newSuffix) = hiện tại) — chỉ thay nền")
+            if suffixWillChange {
+                log("SQLite sẽ đổi: '\(originalSuffix ?? "NULL")' → '\(newSuffix)'")
+            } else {
+                log("SQLite: không đổi (đã là '\(newSuffix)')")
             }
+        } else {
+            log("Không đổi số")
         }
 
+        // --- 3. Must have at least one change ---
+        guard !skins.isEmpty || suffixWillChange else {
+            throw CardStoreError.io("Không có thay đổi nào (ảnh & số đều giữ nguyên)")
+        }
+
+        // --- 4. Backup ---
         let stamp = Self.stamp()
         let backupID = "\(card.id)-\(stamp)-\(UUID().uuidString)"
         let backupDir = backupsDirectory.appendingPathComponent(backupID, isDirectory: true)
@@ -182,9 +207,9 @@ final class CardStore {
             }
         }
 
-        // 1. Backup skin files
         try fm.createDirectory(at: backupDir.appendingPathComponent("files"),
                                withIntermediateDirectories: true)
+
         for (name, _) in skins.sorted(by: { $0.key < $1.key }) {
             let target = passDir + "/" + name
             let existed = fm.fileExists(atPath: target)
@@ -201,12 +226,12 @@ final class CardStore {
                                  storage: existed ? "skin__" + name : nil))
         }
 
-        // 1.5 Backup sqlite suffix (only if it's actually changing)
-        if suffixWillChange, let suffix = originalSuffix {
+        if suffixWillChange {
             let sanitized = card.serialNumber.replacingOccurrences(of: "/", with: "_")
             let stored = "sqlite__\(sanitized).txt"
+            let backupValue = originalSuffix ?? ""
             do {
-                try Data(suffix.utf8).write(
+                try Data(backupValue.utf8).write(
                     to: backupDir.appendingPathComponent("files/" + stored))
             } catch {
                 throw CardStoreError.io("Backup số lỗi: \(error.localizedDescription)")
@@ -214,12 +239,11 @@ final class CardStore {
             entries.append(.init(
                 kind: "sqlite",
                 target: "passes23.sqlite|serial=\(card.serialNumber)",
-                existed: true,
+                existed: originalSuffix != nil,
                 storage: stored
             ))
         }
 
-        // 2. Backup caches
         var cacheTargets: [URL] = []
         for ext in [".cache", ".pkcache"] {
             let cacheDir = root + "/" + card.id + ext
@@ -245,7 +269,6 @@ final class CardStore {
             }
         }
 
-        // 3. Publish manifest (after this point, backup is permanent)
         let manifest = BackupManifest(
             id: backupID,
             cardID: card.id,
@@ -260,65 +283,92 @@ final class CardStore {
             options: .atomic
         )
         published = true
+        log("Backup: \(backupID) (\(entries.count) mục)")
 
-        // 4. Write skins
+        // --- 5. Write skins ---
         var written = 0
-        for (name, data) in skins.sorted(by: { $0.key < $1.key }) {
-            let target = passDir + "/" + name
-            do {
-                try data.write(to: URL(fileURLWithPath: target))
-                written += 1
-            } catch {
-                throw CardStoreError.io("Ghi \(name) lỗi: \(error.localizedDescription)")
+        if !skins.isEmpty {
+            for (name, data) in skins.sorted(by: { $0.key < $1.key }) {
+                let target = passDir + "/" + name
+                do {
+                    try data.write(to: URL(fileURLWithPath: target))
+                    written += 1
+                    log("  wrote \(name) (\(data.count) B)")
+                } catch {
+                    throw CardStoreError.io("Ghi \(name) lỗi: \(error.localizedDescription)")
+                }
             }
+            log("Đã ghi \(written)/\(skins.count) file nền")
         }
-        log("Đã ghi \(written) file nền")
 
-        // 4.5 Write sqlite suffix
+        // --- 6. Write suffix + verify readback ---
         var suffixChanged = false
+        var suffixAfter: String? = originalSuffix
         if suffixWillChange, let newSuffix = newSuffix, let dbPath = sqlitePath {
             let sqlite = Passes23Store(dbPath: dbPath)
-            do {
-                try sqlite.writeSuffix(serialNumber: card.serialNumber, newSuffix: newSuffix)
-                suffixChanged = true
-                log("Đổi số cuối: \(originalSuffix ?? "?") → \(newSuffix)")
-            } catch {
-                throw CardStoreError.io("Ghi passes23.sqlite lỗi: \(error.localizedDescription)")
+            try sqlite.writeSuffix(serialNumber: card.serialNumber, newSuffix: newSuffix)
+            let readback = try sqlite.readSuffix(serialNumber: card.serialNumber)
+            log("SQLite ghi: '\(originalSuffix ?? "NULL")' → '\(newSuffix)', readback='\(readback ?? "NULL")'")
+            if readback != newSuffix {
+                throw CardStoreError.io("Readback không khớp: expect '\(newSuffix)', got '\(readback ?? "NULL")'")
             }
+            suffixChanged = true
+            suffixAfter = readback
         }
 
-        // 5. Invalidate caches
-        let corrupted = Data("corrupted".utf8)
-        for target in cacheTargets {
-            try corrupted.write(to: target)
+        // --- 7. Invalidate caches ---
+        if !cacheTargets.isEmpty {
+            let corrupted = Data("corrupted".utf8)
+            for target in cacheTargets {
+                try corrupted.write(to: target)
+            }
+            log("Đã invalidate \(cacheTargets.count) file cache")
         }
 
-        // 6. Verify skin readback
-        var verified = 0
-        for (name, expected) in skins {
-            let actual = try Data(contentsOf: URL(fileURLWithPath: passDir + "/" + name))
-            guard actual == expected else {
-                throw CardStoreError.io("Readback \(name) không khớp")
+        // --- 8. Verify skin readback ---
+        if !skins.isEmpty {
+            var verified = 0
+            for (name, expected) in skins {
+                let actual = try Data(contentsOf: URL(fileURLWithPath: passDir + "/" + name))
+                guard actual == expected else {
+                    throw CardStoreError.io("Readback \(name) không khớp")
+                }
+                verified += 1
             }
-            verified += 1
+            log("Xác minh \(verified)/\(skins.count) file nền OK")
         }
-        let primary = skins["cardBackgroundCombined@3x.png"]
-            ?? skins["cardBackgroundCombined@2x.png"]
-            ?? skins["cardBackgroundCombined.pdf"]
-            ?? skins.first?.value ?? Data()
+
+        // --- 9. Hash ---
+        let primary: Data
+        if !skins.isEmpty {
+            primary = skins["cardBackgroundCombined@3x.png"]
+                ?? skins["cardBackgroundCombined@2x.png"]
+                ?? skins["cardBackgroundCombined.pdf"]
+                ?? skins.first?.value
+                ?? Data()
+        } else {
+            primary = readFirstArt(passDir) ?? Data()
+        }
         let hash = Self.digest(primary)
-        log("Xác minh \(verified)/\(skins.count) file sha256=\(hash.prefix(12))…")
+        log("Artwork hash hiện tại: \(hash.prefix(16))…")
 
-        // 7. Update index
-        var index = loadAppliedIndex()
-        index[card.id] = Date().timeIntervalSince1970
-        saveAppliedIndex(index)
-        pruneBackups(cardID: card.id, keep: 8)
+        // --- 10. Update index ---
+        if !skins.isEmpty {
+            var index = loadAppliedIndex()
+            index[card.id] = Date().timeIntervalSince1970
+            saveAppliedIndex(index)
+            pruneBackups(cardID: card.id, keep: 8)
+        }
 
-        return ApplyResult(written: written,
-                           artworkHash: hash,
-                           backupID: backupID,
-                           suffixChanged: suffixChanged)
+        return ApplyResult(
+            written: written,
+            artworkHash: hash,
+            backupID: backupID,
+            suffixChanged: suffixChanged,
+            artworkChanged: !skins.isEmpty,
+            suffixBefore: originalSuffix,
+            suffixAfter: suffixAfter
+        )
     }
 
     // MARK: - backups
@@ -358,7 +408,7 @@ final class CardStore {
             throw CardStoreError.io("\(passDir) không còn")
         }
         guard manifest.id == backupID, !manifest.cardID.contains("/"),
-              manifest.entries.contains(where: { $0.kind == "skin" }) else {
+              manifest.entries.contains(where: { $0.kind == "skin" || $0.kind == "sqlite" }) else {
             throw CardStoreError.io("Manifest backup không hợp lệ")
         }
 
@@ -422,8 +472,8 @@ final class CardStore {
                     throw CardStoreError.io("SQLite entry không hợp lệ")
                 }
                 let serial = String(parts[1].dropFirst("serial=".count))
-                guard entry.existed, let storage = entry.storage, !storage.contains("/") else {
-                    continue
+                guard let storage = entry.storage, !storage.contains("/") else {
+                    throw CardStoreError.io("Thiếu tên file backup số")
                 }
                 let source = dir.appendingPathComponent("files/" + storage)
                 guard let original = try StoredFile.readIfPresent(source),
@@ -456,14 +506,17 @@ final class CardStore {
                 guard let passesRoot = passesRoot else {
                     throw CardStoreError.io("passesRoot chưa có")
                 }
-                let sqlite = Passes23Store(dbPath: passesRoot + "/passes23.sqlite")
+                let dbPath = passesRoot + "/passes23.sqlite"
+                let sqlite = Passes23Store(dbPath: dbPath)
+                let before = try sqlite.readSuffix(serialNumber: serial)
                 try sqlite.writeSuffix(serialNumber: serial, newSuffix: value)
-                log("Khôi phục số cuối → \(value)")
+                let readback = try sqlite.readSuffix(serialNumber: serial)
+                log("Khôi phục số: serial='\(serial)' '\(before ?? "NULL")' → '\(value)', readback='\(readback ?? "NULL")'")
                 restored += 1
             }
         }
 
-        log("Đã restore \(restored) mục")
+        log("Đã restore \(restored) mục từ \(backupID)")
         var index = loadAppliedIndex()
         index.removeValue(forKey: manifest.cardID)
         saveAppliedIndex(index)
@@ -473,8 +526,6 @@ final class CardStore {
     func deleteBackup(backupID: String) {
         try? fm.removeItem(at: backupsDirectory.appendingPathComponent(backupID, isDirectory: true))
     }
-
-    // MARK: - diagnostics
 
     func diagnostics() -> String {
         var lines: [String] = ["signing: " + Hotd0g.signingSummary()]
@@ -491,8 +542,6 @@ final class CardStore {
         }
         return lines.joined(separator: "\n")
     }
-
-    // MARK: - helpers
 
     private func readPassJSON(_ dir: String) -> (organization: String, title: String, network: String, passType: String, serialNumber: String) {
         guard let data = fm.contents(atPath: dir + "/pass.json"),
