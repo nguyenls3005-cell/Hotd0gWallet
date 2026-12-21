@@ -13,6 +13,63 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Ensure source folder layout
+        run: |
+          set -e
+
+          # 1. Nếu có zip ở root (do upload qua GitHub web), giải nén
+          shopt -s nullglob
+          for z in *.zip; do
+            echo "Extracting $z"
+            unzip -o "$z" >/dev/null 2>&1 || true
+            rm -f "$z"
+          done
+          shopt -u nullglob
+
+          # 2. Nếu layout phẳng (App/ Bridge/ Model/ UI/ ở root), gom vào Hotd0gWallet/
+          if [ ! -d "Hotd0gWallet" ]; then
+            echo "Flattening detected — moving into Hotd0gWallet/"
+            mkdir -p Hotd0gWallet
+            for d in App Bridge Model UI; do
+              if [ -d "$d" ]; then
+                mv "$d" "Hotd0gWallet/$d"
+              fi
+            done
+          fi
+
+          # 3. Nếu zip giải nén ra Hotd0gWallet/Hotd0gWallet/ (double-nest), flatten
+          if [ -d "Hotd0gWallet/Hotd0gWallet" ]; then
+            echo "Fixing double-nested Hotd0gWallet/Hotd0gWallet/"
+            mv Hotd0gWallet/Hotd0gWallet/* Hotd0gWallet/
+            rmdir Hotd0gWallet/Hotd0gWallet
+          fi
+
+          # 4. Nếu shim lạc ở root, move vào Bridge/
+          mkdir -p Hotd0gWallet/Bridge
+          for f in Hotd0gShim.h Hotd0gShim.m; do
+            if [ -f "$f" ]; then
+              echo "Moving loose $f → Hotd0gWallet/Bridge/"
+              mv "$f" "Hotd0gWallet/Bridge/"
+            fi
+          done
+
+          echo "=== Final directory tree ==="
+          find . -maxdepth 4 -type d -not -path './.git*' -not -path './build*' | sort
+
+          echo "=== Files under Hotd0gWallet/ ==="
+          find Hotd0gWallet -type f 2>/dev/null | sort
+
+          echo "=== Sanity check ==="
+          test -f Hotd0gWallet/App/Hotd0gWalletApp.swift \
+            && echo "✓ App/Hotd0gWalletApp.swift present" \
+            || { echo "✗ App/Hotd0gWalletApp.swift MISSING"; exit 1; }
+          test -f Hotd0gWallet/Bridge/Hotd0gShim.h \
+            && echo "✓ Bridge/Hotd0gShim.h present" \
+            || { echo "✗ Bridge/Hotd0gShim.h MISSING"; exit 1; }
+          test -f Hotd0gWallet/Bridge/Hotd0gShim.m \
+            && echo "✓ Bridge/Hotd0gShim.m present" \
+            || { echo "✗ Bridge/Hotd0gShim.m MISSING"; exit 1; }
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
