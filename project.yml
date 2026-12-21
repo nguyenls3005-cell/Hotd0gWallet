@@ -1,0 +1,45 @@
+name: Hotd0gWallet
+
+options:
+  bundleIdPrefix: com.lsnguyen.hotd0gwallet
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    TARGETED_DEVICE_FAMILY: "1"
+
+targets:
+  Hotd0gWallet:
+    type: application
+    platform: iOS
+    sources:
+      - path: Hotd0gWallet
+        excludes:
+          - "**/*.md"
+    info:
+      path: Hotd0gWallet/App/Info.plist
+      properties:
+        CFBundleDisplayName: Hotd0g Wallet
+        CFBundleIdentifier: com.simon.hotd0gwallet
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryUsageDescription: "Chọn ảnh từ thư viện để làm nền ví."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.simon.hotd0gwallet
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_BITCODE: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: "Hotd0gWallet/Bridge/Hotd0gWallet-Bridging-Header.h"
+    dependencies:
+      - sdk: libsqlite3.tbd
+      - sdk: FileProvider.framework
